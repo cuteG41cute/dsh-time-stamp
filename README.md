@@ -20,12 +20,13 @@
 
 ### 版本兼容性（v1.1.0 起）
 
-一份代码同时支持两代 dsh，运行时特性检测、无需分叉：
+一份代码同时支持 0.1.x / 0.2.x / 0.3.x 三代 dsh，运行时特性检测、无需分叉：
 
 | dsh | 设置 API | 本插件的做法 |
 |---|---|---|
 | **0.1.x**（≤ 0.1.6） | `settings.register()` / `get()` | 注册命名空间 `time-stamp`；`register/get/mutate` 走老接口 |
 | **0.2.x**（≥ 0.1.7，含 0.2.1-rc.5） | 无 `register/get`，用 **`Config` + volatile** | `static Config`（volatile 字段）作为设置表单；读自己的 Config 引用；写入 `mutate(条目标识)` |
+| **0.3.x**（0.3.0-rc.1 起） | 同 **0.2.x**：`Config` + volatile | ✅ 审计通过：dsh 0.3.0-rc.1 实测加载/注入/槽位正常（v1.1.2 修正 `dsh.client.inject`，见下） |
 
 - **0.2.x 的命名空间 = 组合条目标识**（默认 `dsh-time-stamp`，可用环境变量 `DSH_TIME_STAMP_ENTRY_ID` 覆盖），因此「设置 → 插件」里会出现该插件的表单；
 - **写入只改 volatile 字段**（`defaultEnabled` 与 `projects` 均已标记），符合 0.2.x 的配置编辑契约；
@@ -34,6 +35,8 @@
 > 修复记录（v1.1.0）：① `session.events` 在 0.2.x 已移除 → 改用 `snapshotEvents()`（否则「距上一条消息」永远缺失）；② 会话元数据属性是 `session.header` 而非 `session.meta` → 此前**按工作区开关一直静默退化到全局默认**，现已修复。
 >
 > 修复记录（v1.1.1）：注入消息的 `source.kind` 由 v3 的 `plugin` 改为**产出方自有 kind** `plugin:time-stamp`（0.2.x 会话格式 v4 强制要求，否则每轮都抛 `format v4 message requires a producer-owned source kind`；旧版不校验，两端通用）。用 `dsh-session-format-v3-to-v4` 的 `assertV4RowAdmission` 实测通过；0.1.x 上注入行标签会相应显示为 `plugin:time-stamp`。
+>
+> 修复记录（v1.1.2）：① `dsh.client.inject` 里陈旧的 `@deepseek-ai/dsh-client-runtime`（0.3.0 已拆分为 `dsh-client-modules` / `dsh-cordis-client-runner` / `dsh-client-ui-react` 等，该包不存在，此前只是惰性 no-op）改为真正提供 react 的 `@deepseek-ai/dsh-client-ui-react`，并补上会话头槽位所属的 `@deepseek-ai/dsh-client-ui-conversation`；② 0.3.0 内置 `dsh-time-context` 与本插件功能重叠，二选一处理，详见 [docs/design.md](docs/design.md) §10。
 
 ### 注入内容示例
 

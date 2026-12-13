@@ -196,3 +196,36 @@ NEGATIVE CONTROL: rejected as expected -> format v4 message requires a producer-
 `contextProvenance` 对未知 kind 走 default 分支（`role: 'inject'`, `label: kind`），所以注入行照常渲染、只是标签从
 `time-stamp` 变成 `plugin:time-stamp`。唯一没实测过的点是旧版历史重放——建议在 0.1.x 实例上重启后确认一次
 （本机 0.1.5 实例的安装副本已同步）。
+
+## 10. dsh 0.3.0 兼容性核对（v1.1.2）
+
+核对基线：npm 上 `@deepseek-ai/dsh-*` **0.3.0-rc.1**（本机安装于 `C:\Users\twinblade\Documents\dsh test\dsh-new\node_modules\@deepseek-ai`，各包的 `src/` 随包发布，可直接复核）。逐条核对结果：
+
+| 核对项 | 结论（0.3.0-rc.1） | 依据（源码） |
+|---|---|---|
+| Service / `Config` + volatile | 未变。`static Config` 仍是设置表单来源：`describe()` 取 `entry.fiber.runtime.Config`，再用 `volatileForm()` 投影出可编辑字段。 | `dsh-settings/src/index.ts:307,310,428-430` |
+| `settings.mutate` 只允许 volatile 路径 | 未变。按 `configEditor.entries()` 找到 `options.id === ns` 的行，逐路径 `isVolatilePath()` 校验；非 volatile 抛 `Config field "…" is not volatile`。 | `dsh-settings/src/index.ts:370,385-391` |
+| `configEditor.entries()` | 未变。返回组合条目行（`options.id` + `fiber`），本插件据此解析自己挂载的条目 id。 | `dsh-settings/src/index.ts:385`；本插件 `static/lib/index.js:238-258` |
+| `webServer.register` exact 路由 | 未变。`kind: 'exact'` 仍是 `WebRouteKind` 之一，路由表按 exact 命中；重复路径抛错。 | `dsh-host-webserver/src/index.ts:113-114,520-521` |
+| `agent/pre-step` 的 `{kind:'enter'}` | 未变。payload `{agent, messages, turn, step, signal, modelSelection}`，决策 `{kind:'enter', messages}` 或 `{kind:'reject'}`；`next()` 之后追加消息仍合法。 | `dsh-agent/src/runtime-types.ts:140-145,351` |
+| `session.header` / `snapshotEvents()` | `header` 仍是会话头（`cwd` 来源）；`snapshotEvents()` 仍存在可用，但已标 `@deprecated`（新代码应用 `readEvents()`）。本插件保留「`snapshotEvents()` → `session.events`」回退，功能不受影响，列为残余技术债。 | `dsh-session/src/session.ts:41,84,90,99` |
+| 会话格式 v4 的 source 契约 | 未变。`kind` 必须是非空产出方自有 kind，`plugin` 被点名拒绝；本插件的 `plugin:time-stamp` 继续通过。 | `dsh-session-format-v3-to-v4/src/message-sources.ts:7-42` |
+| 客户端 module face / react / 两个槽位 | `@deepseek-ai/dsh-client-ui-react` 的 `./client` 注册 `provides`（`react`、`react/jsx-runtime`、`react-dom`、`react-dom/client`、`@tanstack/react-virtual`），且 `dsh.client.immediately: true`：stage-one 行先于所有 bundle 注册，故 `require('react')` 恒可用；`dsh.client.inject` 条目只做激活到序、不存在的包行被静默忽略（v1.1.1 的 `dsh-client-runtime` 因此是惰性 no-op）；`conversation.session.header.utilities`、`settings.general.item` 分别由 ui-conversation、ui-settings 声明。 | `dsh-client-ui-react/lib/client.js:2`、`dsh-client-ui-react/package.json`（`dsh.client.immediately`）、`dsh-client-modules/lib/index.js:156-163,773`、`dsh-client-ui-conversation/src/client/contract/slots.ts:260`、`dsh-client-ui-settings/src/client/contract/slots.ts:122` |
+
+`@deepseek-ai/dsh-client-ui-react` 的 `package.json` 里**没有** `dsh.client.provides` 字段——`provides` 在 `./client` bundle 的 `window.__ModuleLoader__.load({...})` 注册对象上（`lib/client.js:2`），manifest 只声明 `dsh.client.immediately: true`。这也是 v1.1.2 把 `inject` 写成 `ui-react` 的依据。
+
+### 10.1 与内置 `dsh-time-context` 的重叠
+
+0.3.0 起发行版自带 `@deepseek-ai/dsh-time-context`（0.3.0-rc.1），与本插件同类：
+
+- 同样在 `agent/pre-step` 前置监听，`next()` 之后追加一条**持久化 user 角色消息**，source 为 `{ kind: 'time-context', form: 'snapshot', sections: [...] }`（`dsh-time-context/src/index.ts:183-225`）；
+- 内容：当前时间（数字偏移 + IANA 时区）、浏览器时区策略、距前一条模型可见消息（首步）或前一条 time-context（同轮后续步）的经过时长，英文行文、包在 `<system-reminder>` 中（`:82-97,220`）；
+- 调度：`refreshIntervalMs` 默认 `600000`（同一会话两次注入最小间隔 10 分钟），设 `0` 则每个符合条件步骤都注入（`:119,193-198`）；
+- 交付：普通 Web 组合不含该行，`standard` / `cordis` / `ptc` preset 声明它（`dsh-time-context/README.zh.md`）。
+
+本插件的差异：**每条用户提问恰好注入一次**（无时间闸门，短间隔追问也不漏）、中文行文、附「距上一条提问」间隔、带会话头「时间戳 开/关」与「设置 → 通用」全局默认（按工作区记忆），source kind 为 `plugin:time-stamp`。
+
+两者同时启用时，同一条用户消息后会各注入一条时钟消息（上下文冗余，并轻微扩大缓存未命中区），因此**二选一**：
+
+1. **只留本插件**：profile 的 `cordis.patch.yml` 保留 `dsh-time-stamp` 行，同时禁用/移除 `dsh-time-context`（它在 `standard` / `cordis` / `ptc` preset 层，需要覆写该行）。
+2. **只留内置**（本机现状）：在 profile 的 `cordis.patch.yml` 给 `dsh-time-stamp` 行加 `disabled: true`（包体与 `settings.yaml` 的 `time-stamp` 段保留，删掉该行即可恢复）。内置插件跟随官方升级，代价是没有按项目开关、默认 10 分钟抑制、英文行文。
